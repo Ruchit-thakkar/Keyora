@@ -48,6 +48,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             id={inputId}
             ref={ref}
             type={type}
+            suppressHydrationWarning
             className={cn(
               "w-full rounded-xl bg-white dark:bg-[#121212] border border-zinc-200 dark:border-[#262626] px-3.5 py-2.5 text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-600 transition-all duration-150 focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-400 focus:ring-1 focus:ring-zinc-900 dark:focus:ring-zinc-400 disabled:opacity-50 disabled:cursor-not-allowed",
               leftIcon && "pl-10",

@@ -1,5 +1,5 @@
 // Keyora Service Worker for PWA Offline Shell & Caching
-const CACHE_NAME = 'keyora-cache-v1';
+const CACHE_NAME = 'keyora-cache-v2';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
