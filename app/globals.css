@@ -3,6 +3,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  --font-geist-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-geist-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --bg-primary: #ffffff;
   --bg-surface: #fafafa;
   --bg-card: #f4f4f5;
@@ -17,6 +19,7 @@
   --rgb-cyan: #00e5ff;
   --rgb-magenta: #ff0055;
   --rgb-yellow: #ffe600;
+  --accent-mustard: #eab308;
 }
 
 .dark {

@@ -32,6 +32,7 @@ export default function RootPage() {
               src="/logo.png"
               alt="Keyora Logo"
               fill
+              sizes="64px"
               className="object-cover"
               priority
             />

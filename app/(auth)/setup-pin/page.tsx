@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 
 export default function SetupPinPage() {
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const { user, isBackupUser, loading: authLoading } = useAuth();
   const { pinConfigured, loading: pinLoading, setTempPin } = usePin();
 
   const [digits, setDigits] = useState<string>("");
@@ -33,12 +33,12 @@ export default function SetupPinPage() {
       return;
     }
 
-    if (pinConfigured === true) {
-      // PIN already set up -> redirect to home
+    // Linked backup user or PIN already configured -> bypass setup and go to /home
+    if (isBackupUser || pinConfigured === true) {
       router.replace("/home");
       return;
     }
-  }, [user, authLoading, pinLoading, pinConfigured, router]);
+  }, [user, isBackupUser, authLoading, pinLoading, pinConfigured, router]);
 
   // Keep hidden input focused on desktop/click
   const focusInput = () => {
@@ -128,8 +128,8 @@ export default function SetupPinPage() {
     );
   }
 
-  // If no user after loading, layout will redirect
-  if (!user || pinConfigured === true) {
+  // If no user or already configured / backup user, don't render setup
+  if (!user || pinConfigured === true || isBackupUser) {
     return null;
   }
 
@@ -153,6 +153,7 @@ export default function SetupPinPage() {
               src="/logo.png"
               alt="Keyora Logo"
               fill
+              sizes="32px"
               className="object-cover"
               priority
             />

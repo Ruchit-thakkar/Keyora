@@ -14,7 +14,7 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
-  const { user, loading: authLoading } = useAuth();
+  const { user, isBackupUser, loading: authLoading } = useAuth();
   const { pinConfigured, loading: pinLoading } = usePin();
 
   useEffect(() => {
@@ -22,12 +22,13 @@ export default function DashboardLayout({
 
     if (!user) {
       router.replace("/login");
-    } else if (pinConfigured === false) {
+    } else if (pinConfigured === false && !isBackupUser) {
+      // Primary users without PIN need to configure one first
       router.replace("/setup-pin");
     }
-  }, [user, authLoading, pinConfigured, pinLoading, router]);
+  }, [user, isBackupUser, authLoading, pinConfigured, pinLoading, router]);
 
-  if (authLoading || pinLoading || !user || pinConfigured === false) {
+  if (authLoading || pinLoading || !user || (pinConfigured === false && !isBackupUser)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-white dark:bg-black text-zinc-950 dark:text-white select-none">
         <div className="w-8 h-8 rounded-full border-2 border-zinc-300 dark:border-zinc-700 border-t-zinc-950 dark:border-t-white animate-spin" />

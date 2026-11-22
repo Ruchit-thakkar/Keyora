@@ -77,6 +77,7 @@ export default function RegisterPage() {
               src="/logo.png"
               alt="Keyora Logo"
               fill
+              sizes="32px"
               className="object-cover"
               priority
             />

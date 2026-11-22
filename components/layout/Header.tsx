@@ -19,6 +19,7 @@ export function Header() {
               src="/logo.png"
               alt="Keyora Logo"
               fill
+              sizes="28px"
               className="object-cover"
               priority
             />

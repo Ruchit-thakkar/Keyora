@@ -1,11 +1,16 @@
 // Keyora Service Worker for PWA Offline Shell & Caching
-const CACHE_NAME = 'keyora-cache-v2';
+const CACHE_NAME = 'keyora-cache-v3';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
   '/logo.png',
+  '/favicon.ico',
+  '/favicon-32x32.png',
+  '/favicon-16x16.png',
   '/icon-192.png',
   '/icon-512.png',
+  '/icon-maskable-192.png',
+  '/icon-maskable-512.png',
   '/apple-touch-icon.png'
 ];
 
@@ -39,7 +44,6 @@ self.addEventListener('fetch', (event) => {
         return cachedResponse;
       }
       return fetch(event.request).catch(() => {
-        // Fallback or ignore
         return cachedResponse;
       });
     })

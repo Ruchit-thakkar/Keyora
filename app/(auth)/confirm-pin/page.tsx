@@ -155,6 +155,7 @@ export default function ConfirmPinPage() {
               src="/logo.png"
               alt="Keyora Logo"
               fill
+              sizes="32px"
               className="object-cover"
               priority
             />

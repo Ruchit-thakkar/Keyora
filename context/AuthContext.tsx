@@ -1,7 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { UserProfile } from "@/types";
+import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import { UserProfile, BackupEmailMapping } from "@/types";
 import {
   auth,
   googleProvider,
@@ -16,54 +16,168 @@ import {
   onAuthStateChanged,
   updateProfile,
 } from "firebase/auth";
-import { doc, setDoc, getDoc, serverTimestamp } from "firebase/firestore";
+import {
+  doc,
+  setDoc,
+  getDoc,
+  deleteDoc,
+  serverTimestamp,
+} from "firebase/firestore";
 
 interface AuthContextType {
   user: UserProfile | null;
+  effectiveUid: string | null;
   loading: boolean;
   isDemoMode: boolean;
+  isBackupUser: boolean;
+  primaryEmail: string | null;
+  backupEmails: string[];
   registerWithEmail: (name: string, email: string, pass: string) => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: () => Promise<{ isBackupUser?: boolean; primaryEmail?: string }>;
+  addBackupEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
+  removeBackupEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
+  refreshBackupEmails: () => Promise<void>;
   continueAsGuest: () => void;
   logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
+  effectiveUid: null,
   loading: true,
   isDemoMode: false,
+  isBackupUser: false,
+  primaryEmail: null,
+  backupEmails: [],
   registerWithEmail: async () => {},
   loginWithEmail: async () => {},
-  loginWithGoogle: async () => {},
+  loginWithGoogle: async () => ({}),
+  addBackupEmail: async () => ({ success: false }),
+  removeBackupEmail: async () => ({ success: false }),
+  refreshBackupEmails: async () => {},
   continueAsGuest: () => {},
   logout: async () => {},
 });
 
 const DEMO_USER_KEY = "keyora_demo_user";
+const BACKUP_MAPPINGS_STORAGE_KEY = "keyora_backup_mappings";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [backupEmails, setBackupEmails] = useState<string[]>([]);
   const isDemoMode = !isFirebaseConfigured;
+
+  // Helper to check backup mapping from Firestore or local storage
+  const lookupBackupMapping = async (email: string): Promise<BackupEmailMapping | null> => {
+    const normalized = email.toLowerCase().trim();
+
+    // 1. Check local storage mirror
+    try {
+      const stored = localStorage.getItem(BACKUP_MAPPINGS_STORAGE_KEY);
+      if (stored) {
+        const mappings = JSON.parse(stored) as Record<string, BackupEmailMapping>;
+        if (mappings[normalized]) {
+          return mappings[normalized];
+        }
+      }
+    } catch {
+      // ignore parse error
+    }
+
+    // 2. Check Firestore
+    if (isFirebaseConfigured && db) {
+      try {
+        const mapRef = doc(db, "backup_mappings", normalized);
+        const snap = await getDoc(mapRef);
+        if (snap.exists()) {
+          return snap.data() as BackupEmailMapping;
+        }
+      } catch (err) {
+        console.warn("Firestore backup mapping lookup notice:", err);
+      }
+    }
+
+    return null;
+  };
+
+  const loadBackupEmailsForUser = useCallback(async (uid: string) => {
+    // Check local storage
+    const local = localStorage.getItem(`keyora_backup_emails_${uid}`);
+    if (local) {
+      try {
+        setBackupEmails(JSON.parse(local));
+      } catch {
+        // ignore
+      }
+    }
+
+    // Check Firestore
+    if (isFirebaseConfigured && db) {
+      try {
+        const userRef = doc(db, "users", uid);
+        const snap = await getDoc(userRef);
+        if (snap.exists()) {
+          const data = snap.data();
+          if (Array.isArray(data.backupEmails)) {
+            setBackupEmails(data.backupEmails);
+            localStorage.setItem(
+              `keyora_backup_emails_${uid}`,
+              JSON.stringify(data.backupEmails)
+            );
+          }
+        }
+      } catch (err) {
+        console.warn("Firestore loadBackupEmails notice:", err);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (isFirebaseConfigured && auth) {
       const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
         if (firebaseUser) {
-          const profile: UserProfile = {
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
-            displayName: firebaseUser.displayName,
-          };
+          const email = firebaseUser.email?.toLowerCase().trim() || "";
+          // Check if this signed-in user is a registered backup email for a primary account
+          const mapping = await lookupBackupMapping(email);
+
+          let profile: UserProfile;
+          if (mapping && mapping.primaryUid !== firebaseUser.uid) {
+            // Logged in via backup email: map directly to primary account!
+            profile = {
+              uid: firebaseUser.uid,
+              email: firebaseUser.email,
+              displayName: firebaseUser.displayName,
+              effectiveUid: mapping.primaryUid,
+              isBackupUser: true,
+              primaryEmail: mapping.primaryEmail,
+            };
+            loadBackupEmailsForUser(mapping.primaryUid);
+          } else {
+            profile = {
+              uid: firebaseUser.uid,
+              email: firebaseUser.email,
+              displayName: firebaseUser.displayName,
+              effectiveUid: firebaseUser.uid,
+              isBackupUser: false,
+              primaryEmail: null,
+            };
+            loadBackupEmailsForUser(firebaseUser.uid);
+          }
+
           setUser(profile);
           localStorage.setItem(DEMO_USER_KEY, JSON.stringify(profile));
         } else {
-          // Check if there is an active local/guest session
+          // Check if active demo user exists
           const stored = localStorage.getItem(DEMO_USER_KEY);
           if (stored) {
             try {
-              setUser(JSON.parse(stored));
+              const parsed = JSON.parse(stored);
+              setUser(parsed);
+              if (parsed.effectiveUid) {
+                loadBackupEmailsForUser(parsed.effectiveUid);
+              }
             } catch {
               setUser(null);
             }
@@ -79,14 +193,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const stored = localStorage.getItem(DEMO_USER_KEY);
       if (stored) {
         try {
-          setUser(JSON.parse(stored));
+          const parsed = JSON.parse(stored);
+          setUser(parsed);
+          if (parsed.effectiveUid || parsed.uid) {
+            loadBackupEmailsForUser(parsed.effectiveUid || parsed.uid);
+          }
         } catch {
           setUser(null);
         }
       }
       setLoading(false);
     }
-  }, [isDemoMode]);
+  }, [isDemoMode, loadBackupEmailsForUser]);
 
   const registerWithEmail = async (name: string, email: string, pass: string) => {
     if (isFirebaseConfigured && auth) {
@@ -95,7 +213,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           await updateProfile(userCredential.user, { displayName: name });
         } catch {
-          // ignore profile displayName update error
+          // ignore
         }
 
         if (db) {
@@ -104,6 +222,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               email,
               displayName: name,
               createdAt: serverTimestamp(),
+              backupEmails: [],
             });
           } catch (dbErr) {
             console.warn("Firestore profile creation notice:", dbErr);
@@ -114,6 +233,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           uid: userCredential.user.uid,
           email: userCredential.user.email,
           displayName: name,
+          effectiveUid: userCredential.user.uid,
+          isBackupUser: false,
         };
         setUser(newUser);
         localStorage.setItem(DEMO_USER_KEY, JSON.stringify(newUser));
@@ -121,7 +242,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const fbErr = err as { code?: string; message?: string };
         if (fbErr?.code === "auth/operation-not-allowed") {
           throw new Error(
-            "Email/Password sign-in is not yet enabled in Firebase Console. Please go to Firebase Authentication > Sign-in method and enable Email/Password, or click 'Continue as Guest' below."
+            "Email/Password sign-in is not yet enabled in Firebase Console. Enable it in Authentication settings."
           );
         } else if (fbErr?.code === "auth/email-already-in-use") {
           throw new Error("An account already exists with this email. Please log in.");
@@ -132,11 +253,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
     } else {
-      // Local Enclave Mode
       const demoUser: UserProfile = {
         uid: "demo_usr_" + Math.random().toString(36).substring(2, 9),
         email,
         displayName: name,
+        effectiveUid: "demo_usr_" + Math.random().toString(36).substring(2, 9),
+        isBackupUser: false,
       };
       localStorage.setItem(DEMO_USER_KEY, JSON.stringify(demoUser));
       setUser(demoUser);
@@ -147,20 +269,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (isFirebaseConfigured && auth) {
       try {
         const userCredential = await signInWithEmailAndPassword(auth, email, pass);
-        const loggedUser: UserProfile = {
-          uid: userCredential.user.uid,
-          email: userCredential.user.email,
-          displayName: userCredential.user.displayName,
-        };
+        const normalized = email.toLowerCase().trim();
+        const mapping = await lookupBackupMapping(normalized);
+
+        let loggedUser: UserProfile;
+        if (mapping && mapping.primaryUid !== userCredential.user.uid) {
+          loggedUser = {
+            uid: userCredential.user.uid,
+            email: userCredential.user.email,
+            displayName: userCredential.user.displayName,
+            effectiveUid: mapping.primaryUid,
+            isBackupUser: true,
+            primaryEmail: mapping.primaryEmail,
+          };
+          loadBackupEmailsForUser(mapping.primaryUid);
+        } else {
+          loggedUser = {
+            uid: userCredential.user.uid,
+            email: userCredential.user.email,
+            displayName: userCredential.user.displayName,
+            effectiveUid: userCredential.user.uid,
+            isBackupUser: false,
+            primaryEmail: null,
+          };
+          loadBackupEmailsForUser(userCredential.user.uid);
+        }
+
         setUser(loggedUser);
         localStorage.setItem(DEMO_USER_KEY, JSON.stringify(loggedUser));
       } catch (err: unknown) {
         const fbErr = err as { code?: string; message?: string };
-        if (fbErr?.code === "auth/operation-not-allowed") {
-          throw new Error(
-            "Email/Password provider not enabled in Firebase Console. Enable it in Authentication settings or use 'Continue as Guest'."
-          );
-        } else if (
+        if (
           fbErr?.code === "auth/invalid-credential" ||
           fbErr?.code === "auth/user-not-found" ||
           fbErr?.code === "auth/wrong-password"
@@ -181,6 +320,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           uid: "demo_usr_" + Math.random().toString(36).substring(2, 9),
           email,
           displayName: email.split("@")[0],
+          effectiveUid: "demo_usr_" + Math.random().toString(36).substring(2, 9),
         };
       }
       localStorage.setItem(DEMO_USER_KEY, JSON.stringify(demoUser));
@@ -188,10 +328,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (): Promise<{
+    isBackupUser?: boolean;
+    primaryEmail?: string;
+  }> => {
     if (isFirebaseConfigured && auth && googleProvider) {
       try {
         const result = await signInWithPopup(auth, googleProvider);
+        const googleEmail = (result.user.email || "").toLowerCase().trim();
+
+        // 1. Immediately check database to see if email is registered as a backup email
+        const mapping = await lookupBackupMapping(googleEmail);
+
+        if (mapping && mapping.primaryUid !== result.user.uid) {
+          // IT IS A LINKED BACKUP EMAIL:
+          // Directly map to primary user's existing data record!
+          // Do NOT create a separate/blank account for it.
+          const backupProfile: UserProfile = {
+            uid: result.user.uid,
+            email: result.user.email,
+            displayName: result.user.displayName,
+            effectiveUid: mapping.primaryUid,
+            isBackupUser: true,
+            primaryEmail: mapping.primaryEmail,
+          };
+
+          setUser(backupProfile);
+          localStorage.setItem(DEMO_USER_KEY, JSON.stringify(backupProfile));
+          await loadBackupEmailsForUser(mapping.primaryUid);
+
+          return { isBackupUser: true, primaryEmail: mapping.primaryEmail };
+        }
+
+        // Standard Primary User Google Login
         if (db) {
           try {
             const userRef = doc(db, "users", result.user.uid);
@@ -201,39 +370,156 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 email: result.user.email,
                 displayName: result.user.displayName,
                 createdAt: serverTimestamp(),
+                backupEmails: [],
               });
             }
           } catch (dbErr) {
             console.warn("Firestore profile sync notice:", dbErr);
           }
         }
+
         const profile: UserProfile = {
           uid: result.user.uid,
           email: result.user.email,
           displayName: result.user.displayName,
+          effectiveUid: result.user.uid,
+          isBackupUser: false,
+          primaryEmail: null,
         };
+
         setUser(profile);
         localStorage.setItem(DEMO_USER_KEY, JSON.stringify(profile));
+        await loadBackupEmailsForUser(result.user.uid);
+
+        return { isBackupUser: false };
       } catch (err: unknown) {
         const fbErr = err as { code?: string; message?: string };
-        if (fbErr?.code === "auth/operation-not-allowed") {
-          throw new Error(
-            "Google sign-in is not yet enabled in Firebase Console. Enable Google provider in Authentication settings."
-          );
-        } else if (fbErr?.code === "auth/popup-closed-by-user") {
-          return;
-        } else {
-          throw new Error(fbErr?.message || "Google sign-in failed.");
+        if (fbErr?.code === "auth/popup-closed-by-user") {
+          return {};
         }
+        throw new Error(fbErr?.message || "Google sign-in failed.");
       }
     } else {
+      // Local Demo Mode
+      const demoEmail = "alex.backup@gmail.com";
+      const mapping = await lookupBackupMapping(demoEmail);
+
       const demoUser: UserProfile = {
         uid: "demo_google_usr",
-        email: "alex.demo@gmail.com",
-        displayName: "Alex Rivera",
+        email: demoEmail,
+        displayName: "Alex Backup",
+        effectiveUid: mapping ? mapping.primaryUid : "demo_google_usr",
+        isBackupUser: Boolean(mapping),
+        primaryEmail: mapping ? mapping.primaryEmail : null,
       };
       localStorage.setItem(DEMO_USER_KEY, JSON.stringify(demoUser));
       setUser(demoUser);
+      return { isBackupUser: Boolean(mapping), primaryEmail: mapping?.primaryEmail };
+    }
+  };
+
+  const addBackupEmail = async (
+    newEmail: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!user) return { success: false, error: "Must be signed in." };
+
+    const primaryUid = user.effectiveUid || user.uid;
+    const primaryEmail = user.primaryEmail || user.email || "";
+    const normalized = newEmail.toLowerCase().trim();
+
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      return { success: false, error: "Please enter a valid email address." };
+    }
+
+    if (normalized === primaryEmail.toLowerCase().trim()) {
+      return { success: false, error: "Cannot add your primary email as a backup." };
+    }
+
+    if (backupEmails.includes(normalized)) {
+      return { success: false, error: "This email is already added as a backup." };
+    }
+
+    try {
+      const updatedList = [...backupEmails, normalized];
+
+      // 1. Update in Firestore
+      if (isFirebaseConfigured && db) {
+        // Create mapping in backup_mappings/{email}
+        const mappingRef = doc(db, "backup_mappings", normalized);
+        await setDoc(mappingRef, {
+          primaryUid,
+          primaryEmail,
+          backupEmail: normalized,
+          createdAt: serverTimestamp(),
+        });
+
+        // Add to primary user's document
+        const userRef = doc(db, "users", primaryUid);
+        await setDoc(userRef, { backupEmails: updatedList }, { merge: true });
+      }
+
+      // 2. Local mirror update
+      const storedMappings = localStorage.getItem(BACKUP_MAPPINGS_STORAGE_KEY);
+      const mappingsMap = storedMappings ? JSON.parse(storedMappings) : {};
+      mappingsMap[normalized] = {
+        primaryUid,
+        primaryEmail,
+        backupEmail: normalized,
+        createdAt: Date.now(),
+      };
+      localStorage.setItem(BACKUP_MAPPINGS_STORAGE_KEY, JSON.stringify(mappingsMap));
+      localStorage.setItem(
+        `keyora_backup_emails_${primaryUid}`,
+        JSON.stringify(updatedList)
+      );
+
+      setBackupEmails(updatedList);
+      return { success: true };
+    } catch (err: unknown) {
+      console.error("Add backup email error:", err);
+      const msg = err instanceof Error ? err.message : "Failed to link backup email.";
+      return { success: false, error: msg };
+    }
+  };
+
+  const removeBackupEmail = async (
+    targetEmail: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!user) return { success: false, error: "Must be signed in." };
+
+    const primaryUid = user.effectiveUid || user.uid;
+    const normalized = targetEmail.toLowerCase().trim();
+
+    try {
+      const updatedList = backupEmails.filter((e) => e.toLowerCase() !== normalized);
+
+      // 1. Delete from Firestore
+      if (isFirebaseConfigured && db) {
+        const mappingRef = doc(db, "backup_mappings", normalized);
+        await deleteDoc(mappingRef);
+
+        const userRef = doc(db, "users", primaryUid);
+        await setDoc(userRef, { backupEmails: updatedList }, { merge: true });
+      }
+
+      // 2. Local mirror update
+      const storedMappings = localStorage.getItem(BACKUP_MAPPINGS_STORAGE_KEY);
+      if (storedMappings) {
+        const mappingsMap = JSON.parse(storedMappings);
+        delete mappingsMap[normalized];
+        localStorage.setItem(BACKUP_MAPPINGS_STORAGE_KEY, JSON.stringify(mappingsMap));
+      }
+      localStorage.setItem(
+        `keyora_backup_emails_${primaryUid}`,
+        JSON.stringify(updatedList)
+      );
+
+      setBackupEmails(updatedList);
+      return { success: true };
+    } catch (err: unknown) {
+      console.error("Remove backup email error:", err);
+      const msg = err instanceof Error ? err.message : "Failed to remove backup email.";
+      return { success: false, error: msg };
     }
   };
 
@@ -243,6 +529,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       email: "guest@keyora.vault",
       displayName: "Guest User",
       isAnonymous: true,
+      effectiveUid: "guest_" + Math.random().toString(36).substring(2, 9),
+      isBackupUser: false,
     };
     localStorage.setItem(DEMO_USER_KEY, JSON.stringify(guestUser));
     setUser(guestUser);
@@ -259,17 +547,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem(DEMO_USER_KEY);
     sessionStorage.clear();
     setUser(null);
+    setBackupEmails([]);
   };
 
   return (
     <AuthContext.Provider
       value={{
         user,
+        effectiveUid: user?.effectiveUid || user?.uid || null,
         loading,
         isDemoMode,
+        isBackupUser: Boolean(user?.isBackupUser),
+        primaryEmail: user?.primaryEmail || null,
+        backupEmails,
         registerWithEmail,
         loginWithEmail,
         loginWithGoogle,
+        addBackupEmail,
+        removeBackupEmail,
+        refreshBackupEmails: async () => {
+          const uid = user?.effectiveUid || user?.uid;
+          if (uid) await loadBackupEmailsForUser(uid);
+        },
         continueAsGuest,
         logout,
       }}

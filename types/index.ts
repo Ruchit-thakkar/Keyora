@@ -41,6 +41,29 @@ export interface UserProfile {
   email: string | null;
   displayName: string | null;
   isAnonymous?: boolean;
+  effectiveUid?: string;
+  isBackupUser?: boolean;
+  primaryEmail?: string | null;
+  backupEmails?: string[];
+}
+
+export interface BackupEmailMapping {
+  email: string;
+  primaryUid: string;
+  primaryEmail: string;
+  createdAt: number;
+}
+
+export interface ExportVaultPackage {
+  version: string;
+  format: "keyora_vault_backup";
+  exportedAt: number;
+  userEmail: string;
+  itemCount: number;
+  payload: string; // Base64 encrypted items
+  iv: string; // Base64 AES-GCM IV
+  salt: string; // Hex salt for PBKDF2 Master PIN key derivation
+  checksum: string;
 }
 
 export interface GeneratorConfig {

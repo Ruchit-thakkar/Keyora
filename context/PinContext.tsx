@@ -20,6 +20,7 @@ interface PinContextType {
   isUnlocked: boolean;
   setupPin: (pin: string) => Promise<{ success: boolean; error?: string }>;
   verifyAndUnlock: (pin: string) => Promise<boolean>;
+  verifyMasterPin: (pin: string) => Promise<boolean>;
   lockVault: () => void;
   changePin: (oldPin: string, newPin: string) => Promise<{ success: boolean; error?: string }>;
   tempPin: string | null;
@@ -34,6 +35,7 @@ const PinContext = createContext<PinContextType>({
   isUnlocked: false,
   setupPin: async () => ({ success: false }),
   verifyAndUnlock: async () => false,
+  verifyMasterPin: async () => false,
   lockVault: () => {},
   changePin: async () => ({ success: false }),
   tempPin: null,
@@ -42,7 +44,7 @@ const PinContext = createContext<PinContextType>({
 });
 
 export function PinProvider({ children }: { children: React.ReactNode }) {
-  const { user, loading: authLoading } = useAuth();
+  const { user, effectiveUid, isBackupUser, loading: authLoading } = useAuth();
   const [pinConfigured, setPinConfigured] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [isUnlocked, setIsUnlocked] = useState(false);
@@ -51,10 +53,12 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
   // STRICT IN-MEMORY TEMPORARY PIN STATE (Never persisted to storage, URL, or cookies)
   const [tempPin, setTempPin] = useState<string | null>(null);
 
+  const targetUid = effectiveUid || user?.uid;
+
   const loadSecuritySettings = useCallback(async () => {
     if (authLoading) return;
 
-    if (!user) {
+    if (!user || !targetUid) {
       setPinConfigured(null);
       setSecurityProfile(null);
       setIsUnlocked(false);
@@ -66,7 +70,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
 
     if (isFirebaseConfigured && db) {
       try {
-        const secRef = doc(db, "users", user.uid, "security", "settings");
+        const secRef = doc(db, "users", targetUid, "security", "settings");
         const snap = await getDoc(secRef);
 
         if (snap.exists()) {
@@ -89,7 +93,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
           }
         } else {
           // Check fallback doc if previous version used profile doc
-          const fallbackRef = doc(db, "users", user.uid, "security", "profile");
+          const fallbackRef = doc(db, "users", targetUid, "security", "profile");
           const fallbackSnap = await getDoc(fallbackRef);
           if (fallbackSnap.exists()) {
             const fbData = fallbackSnap.data();
@@ -108,12 +112,11 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
         }
       } catch (err) {
         console.error("Error reading Firestore security settings:", err);
-        // If error occurred (e.g. offline), fall back to session/profile state if available
         setPinConfigured(false);
       }
     } else {
       // Local development without Firebase configured
-      const local = localStorage.getItem(`keyora_security_${user.uid}`);
+      const local = localStorage.getItem(`keyora_security_${targetUid}`);
       if (local) {
         try {
           const parsed = JSON.parse(local);
@@ -132,7 +135,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
     }
 
     setLoading(false);
-  }, [user, authLoading]);
+  }, [user, targetUid, authLoading]);
 
   useEffect(() => {
     loadSecuritySettings();
@@ -141,10 +144,17 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
   const setupPin = async (
     pin: string
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!user) {
+    if (!user || !targetUid) {
       return {
         success: false,
         error: "You must be signed in to configure a PIN.",
+      };
+    }
+
+    if (isBackupUser) {
+      return {
+        success: false,
+        error: "Linked backup accounts cannot create or overwrite the Master PIN.",
       };
     }
 
@@ -170,7 +180,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
       };
 
       if (isFirebaseConfigured && db) {
-        const secRef = doc(db, "users", user.uid, "security", "settings");
+        const secRef = doc(db, "users", targetUid, "security", "settings");
         await setDoc(secRef, {
           pinSalt,
           pinVerifier,
@@ -182,7 +192,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
         });
       } else {
         localStorage.setItem(
-          `keyora_security_${user.uid}`,
+          `keyora_security_${targetUid}`,
           JSON.stringify(profilePayload)
         );
       }
@@ -203,24 +213,29 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const verifyAndUnlock = async (pin: string): Promise<boolean> => {
-    if (!user || !securityProfile) return false;
+  const verifyMasterPin = async (pin: string): Promise<boolean> => {
+    if (!securityProfile) return false;
 
     try {
-      const isValid = await verifyPinVerifier(
+      return await verifyPinVerifier(
         pin,
         securityProfile.pinVerifier,
         securityProfile.pinSalt
       );
-
-      if (isValid) {
-        setIsUnlocked(true);
-        return true;
-      }
-      return false;
     } catch {
       return false;
     }
+  };
+
+  const verifyAndUnlock = async (pin: string): Promise<boolean> => {
+    if (!user || !securityProfile) return false;
+
+    const isValid = await verifyMasterPin(pin);
+    if (isValid) {
+      setIsUnlocked(true);
+      return true;
+    }
+    return false;
   };
 
   const lockVault = () => {
@@ -231,8 +246,15 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
     oldPin: string,
     newPin: string
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!user || !securityProfile) {
+    if (!user || !targetUid || !securityProfile) {
       return { success: false, error: "Security settings not found." };
+    }
+
+    if (isBackupUser) {
+      return {
+        success: false,
+        error: "Linked backup accounts cannot change the primary account Master PIN.",
+      };
     }
 
     const isOldValid = await verifyPinVerifier(
@@ -261,8 +283,18 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
       };
 
       if (isFirebaseConfigured && db) {
-        const secRef = doc(db, "users", user.uid, "security", "settings");
+        const secRef = doc(db, "users", targetUid, "security", "settings");
         await setDoc(secRef, updatedPayload, { merge: true });
+      } else {
+        localStorage.setItem(
+          `keyora_security_${targetUid}`,
+          JSON.stringify({
+            ...securityProfile,
+            pinSalt: newSalt,
+            pinVerifier: newVerifier,
+            pinVersion: (securityProfile.pinVersion || 1) + 1,
+          })
+        );
       }
 
       setSecurityProfile((prev) =>
@@ -294,6 +326,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
         isUnlocked,
         setupPin,
         verifyAndUnlock,
+        verifyMasterPin,
         lockVault,
         changePin,
         tempPin,

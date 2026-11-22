@@ -10,6 +10,7 @@ import {
   encryptText,
   decryptText,
 } from "@/lib/crypto";
+import { createExportBackup, parseAndDecryptBackup, downloadBackupFile } from "@/lib/backup";
 import {
   collection,
   doc,
@@ -31,6 +32,11 @@ interface VaultContextType {
   updateItem: (id: string, updates: Partial<VaultItem>) => Promise<boolean>;
   deleteItem: (id: string) => Promise<boolean>;
   refreshVault: () => Promise<void>;
+  exportVault: (masterPin: string) => Promise<{ success: boolean; error?: string }>;
+  importVault: (
+    backupJson: string,
+    masterPin: string
+  ) => Promise<{ success: boolean; count?: number; error?: string }>;
 }
 
 const VaultContext = createContext<VaultContextType>({
@@ -43,27 +49,32 @@ const VaultContext = createContext<VaultContextType>({
   updateItem: async () => false,
   deleteItem: async () => false,
   refreshVault: async () => {},
+  exportVault: async () => ({ success: false }),
+  importVault: async () => ({ success: false }),
 });
 
 export function VaultProvider({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
+  const { user, effectiveUid } = useAuth();
   const { isUnlocked } = usePin();
   const [items, setItems] = useState<VaultItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [masterKey, setMasterKey] = useState<CryptoKey | null>(null);
 
+  const targetUid = effectiveUid || user?.uid;
+
   // Initialize client encryption key for user
+  // Crucial: uses targetUid (primary user UID for backup accounts) so decryption matches primary account
   useEffect(() => {
     let active = true;
     async function initKey() {
-      if (!user) {
+      if (!targetUid) {
         setMasterKey(null);
         return;
       }
       try {
-        // Derive client-side AES-GCM-256 key
-        const key = await deriveKey(user.uid, `salt_vault_${user.uid}`);
+        // Derive client-side AES-GCM-256 key from effectiveUid
+        const key = await deriveKey(targetUid, `salt_vault_${targetUid}`);
         if (active) setMasterKey(key);
       } catch (err) {
         console.error("Master key derivation failed:", err);
@@ -73,10 +84,10 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [targetUid]);
 
   const loadVault = useCallback(async () => {
-    if (!user || !masterKey || !isUnlocked) {
+    if (!targetUid || !masterKey || !isUnlocked) {
       return;
     }
 
@@ -84,7 +95,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
     if (isFirebaseConfigured && db) {
       try {
-        const vaultCol = collection(db, "users", user.uid, "vault");
+        const vaultCol = collection(db, "users", targetUid, "vault");
         const snap = await getDocs(vaultCol);
         const decryptedList: VaultItem[] = [];
 
@@ -128,7 +139,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       }
     } else {
       // Local Demo Storage
-      const rawStored = localStorage.getItem(`keyora_vault_${user.uid}`);
+      const rawStored = localStorage.getItem(`keyora_vault_${targetUid}`);
       if (rawStored) {
         try {
           const rawItems = JSON.parse(rawStored);
@@ -165,12 +176,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           setItems([]);
         }
       } else {
-        // Populate rich starter demo items if vault is empty in demo mode
+        // Populate starter items if vault is completely empty in demo mode
         const demoDefaults: VaultItem[] = [
           {
             id: "vault_demo_1",
             title: "Google Workspace",
-            username: user.email || "alex.rivera@gmail.com",
+            username: user?.email || "alex.rivera@gmail.com",
             password: "K9$vL2@mQ7!xZ8#p",
             url: "accounts.google.com",
             notes: "Main work and cloud account",
@@ -191,21 +202,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
             createdAt: Date.now() - 86400000,
             updatedAt: Date.now() - 86400000,
           },
-          {
-            id: "vault_demo_3",
-            title: "Figma Design Cloud",
-            username: user.email || "alex.rivera@gmail.com",
-            password: "W4@yB8^qN1*rT5#e",
-            url: "figma.com",
-            notes: "Team license administrator",
-            category: "login",
-            favorite: false,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
         ];
 
-        // Encrypt and persist starter items
         (async () => {
           const encryptedList = [];
           for (const itm of demoDefaults) {
@@ -221,7 +219,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
             });
           }
           localStorage.setItem(
-            `keyora_vault_${user.uid}`,
+            `keyora_vault_${targetUid}`,
             JSON.stringify(encryptedList)
           );
           setItems(demoDefaults);
@@ -230,7 +228,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     }
 
     setLoading(false);
-  }, [user, masterKey, isUnlocked]);
+  }, [targetUid, masterKey, isUnlocked, user?.email]);
 
   useEffect(() => {
     if (isUnlocked && masterKey) {
@@ -243,7 +241,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const addItem = async (
     itemData: Omit<VaultItem, "id" | "createdAt" | "updatedAt">
   ): Promise<VaultItem | null> => {
-    if (!user || !masterKey) return null;
+    if (!targetUid || !masterKey) return null;
 
     try {
       const id = "key_" + Math.random().toString(36).substring(2, 11);
@@ -266,7 +264,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       };
 
       if (isFirebaseConfigured && db) {
-        const itemRef = doc(db, "users", user.uid, "vault", id);
+        const itemRef = doc(db, "users", targetUid, "vault", id);
         await setDoc(itemRef, {
           title: itemData.title,
           username: itemData.username,
@@ -280,7 +278,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           updatedAt: timestamp,
         });
       } else {
-        const rawStored = localStorage.getItem(`keyora_vault_${user.uid}`);
+        const rawStored = localStorage.getItem(`keyora_vault_${targetUid}`);
         const currentList = rawStored ? JSON.parse(rawStored) : [];
         currentList.unshift({
           title: itemData.title,
@@ -296,7 +294,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
           updatedAt: timestamp,
         });
         localStorage.setItem(
-          `keyora_vault_${user.uid}`,
+          `keyora_vault_${targetUid}`,
           JSON.stringify(currentList)
         );
       }
@@ -310,7 +308,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateItem = async (id: string, updates: Partial<VaultItem>): Promise<boolean> => {
-    if (!user || !masterKey) return false;
+    if (!targetUid || !masterKey) return false;
 
     try {
       const timestamp = Date.now();
@@ -330,7 +328,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (isFirebaseConfigured && db) {
-        const itemRef = doc(db, "users", user.uid, "vault", id);
+        const itemRef = doc(db, "users", targetUid, "vault", id);
         const docUpdates: Record<string, unknown> = { updatedAt: timestamp };
         if (updates.title !== undefined) docUpdates.title = updates.title;
         if (updates.username !== undefined) docUpdates.username = updates.username;
@@ -345,7 +343,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
         await updateDoc(itemRef, docUpdates);
       } else {
-        const rawStored = localStorage.getItem(`keyora_vault_${user.uid}`);
+        const rawStored = localStorage.getItem(`keyora_vault_${targetUid}`);
         if (rawStored) {
           const list = JSON.parse(rawStored);
           const idx = list.findIndex((i: { id: string }) => i.id === id);
@@ -358,7 +356,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
               updatedAt: timestamp,
             };
             localStorage.setItem(
-              `keyora_vault_${user.uid}`,
+              `keyora_vault_${targetUid}`,
               JSON.stringify(list)
             );
           }
@@ -376,17 +374,17 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteItem = async (id: string): Promise<boolean> => {
-    if (!user) return false;
+    if (!targetUid) return false;
     try {
       if (isFirebaseConfigured && db) {
-        await deleteDoc(doc(db, "users", user.uid, "vault", id));
+        await deleteDoc(doc(db, "users", targetUid, "vault", id));
       } else {
-        const rawStored = localStorage.getItem(`keyora_vault_${user.uid}`);
+        const rawStored = localStorage.getItem(`keyora_vault_${targetUid}`);
         if (rawStored) {
           const list = JSON.parse(rawStored);
           const filtered = list.filter((i: { id: string }) => i.id !== id);
           localStorage.setItem(
-            `keyora_vault_${user.uid}`,
+            `keyora_vault_${targetUid}`,
             JSON.stringify(filtered)
           );
         }
@@ -397,6 +395,69 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.error("Failed to delete vault item:", err);
       return false;
+    }
+  };
+
+  // Secure Local Vault Export (strictly local file download, no cloud sync)
+  const exportVault = async (
+    masterPin: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!targetUid) return { success: false, error: "Not authenticated." };
+
+    try {
+      const backupJson = await createExportBackup(
+        items,
+        masterPin,
+        user?.email || "vault-owner"
+      );
+      downloadBackupFile(backupJson);
+      return { success: true };
+    } catch (err: unknown) {
+      console.error("Export vault error:", err);
+      const msg = err instanceof Error ? err.message : "Failed to export vault backup.";
+      return { success: false, error: msg };
+    }
+  };
+
+  // Secure Local Vault Import (strictly local file restore, no cloud sync)
+  const importVault = async (
+    backupJson: string,
+    masterPin: string
+  ): Promise<{ success: boolean; count?: number; error?: string }> => {
+    if (!targetUid || !masterKey) {
+      return { success: false, error: "Vault must be unlocked to import records." };
+    }
+
+    try {
+      const result = await parseAndDecryptBackup(backupJson, masterPin);
+      if (!result.success || !result.items) {
+        return {
+          success: false,
+          error: result.error || "Failed to decrypt and restore backup file.",
+        };
+      }
+
+      let restoredCount = 0;
+      for (const item of result.items) {
+        if (!item.title || !item.password) continue;
+        await addItem({
+          title: item.title,
+          username: item.username || "",
+          password: item.password,
+          url: item.url || "",
+          notes: item.notes || "",
+          category: item.category || "login",
+          favorite: Boolean(item.favorite),
+        });
+        restoredCount++;
+      }
+
+      await loadVault();
+      return { success: true, count: restoredCount };
+    } catch (err: unknown) {
+      console.error("Import vault error:", err);
+      const msg = err instanceof Error ? err.message : "Failed to import vault.";
+      return { success: false, error: msg };
     }
   };
 
@@ -423,6 +484,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         updateItem,
         deleteItem,
         refreshVault: loadVault,
+        exportVault,
+        importVault,
       }}
     >
       {children}

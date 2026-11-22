@@ -52,9 +52,15 @@ export default function LoginPage() {
     setError(null);
     setGoogleLoading(true);
     try {
-      await loginWithGoogle();
+      const res = await loginWithGoogle();
       await refreshPinStatus();
-      if (pinConfigured === true) {
+
+      // If user signed in via linked backup email:
+      // Bypass registration and "Create New PIN" flow entirely.
+      // Immediately navigate to /home where the Master PIN prompt will be shown to verify ownership.
+      if (res.isBackupUser) {
+        router.push("/home");
+      } else if (pinConfigured === true) {
         router.push("/home");
       } else {
         router.push("/setup-pin");
@@ -78,6 +84,7 @@ export default function LoginPage() {
               src="/logo.png"
               alt="Keyora Logo"
               fill
+              sizes="32px"
               className="object-cover"
               priority
             />
