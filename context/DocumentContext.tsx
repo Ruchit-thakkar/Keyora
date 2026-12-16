@@ -16,7 +16,7 @@ import {
 } from "@/types";
 import { useAuth } from "./AuthContext";
 import { usePin } from "./PinContext";
-import { isFirebaseConfigured, db } from "@/lib/firebase";
+import { db, canUseFirestoreSession } from "@/lib/firebase";
 import { deriveKey, encryptText, decryptText } from "@/lib/crypto";
 import {
   collection,
@@ -118,7 +118,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
     const now = Date.now();
 
     try {
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         // 1. Load or seed document_categories collection
         const catCol = collection(db, "users", targetUid, "document_categories");
         const catSnap = await getDocs(catCol);
@@ -218,7 +218,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [targetUid, masterKey, isUnlocked]);
+  }, [targetUid, masterKey, isUnlocked, user]);
 
   useEffect(() => {
     let active = true;
@@ -256,7 +256,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
     };
 
     try {
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         await setDoc(
           doc(db, "users", targetUid, "document_categories", newCategory.id),
           newCategory
@@ -280,7 +280,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
   const deleteCategory = async (id: string): Promise<boolean> => {
     if (!targetUid) return false;
     try {
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         await deleteDoc(doc(db, "users", targetUid, "document_categories", id));
       } else {
         const filtered = categories.filter((c) => c.id !== id);
@@ -353,7 +353,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
         updatedAt: timestamp,
       };
 
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         await setDoc(
           doc(db, "users", targetUid, "documents", newProfile.id),
           newProfile
@@ -397,7 +397,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
         updatedAt: Date.now(),
       };
 
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         await setDoc(
           doc(db, "users", targetUid, "documents", profileId),
           updatedProfile
@@ -427,7 +427,7 @@ export function DocumentProvider({ children }: { children: React.ReactNode }) {
   const deletePersonProfile = async (profileId: string): Promise<boolean> => {
     if (!targetUid) return false;
     try {
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         await deleteDoc(doc(db, "users", targetUid, "documents", profileId));
       } else {
         const filtered = profiles.filter((p) => p.id !== profileId);

@@ -247,7 +247,7 @@ export default function VaultPage() {
               Encrypted Vault
             </h1>
             <span className="text-[10px] font-mono-code font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-              AES-GCM-256
+              AES-GCM-256 + PBKDF2 (SHA-256)
             </span>
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">

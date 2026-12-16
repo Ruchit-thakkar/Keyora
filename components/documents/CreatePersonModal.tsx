@@ -253,7 +253,7 @@ function CreatePersonModalContent({
               {editingProfile ? "Edit Person Profile" : "Create a New Person"}
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Document details & Drive links are AES-GCM-256 encrypted before storage.
+              Encrypted with AES-GCM-256 + PBKDF2 (SHA-256) before storage.
             </p>
           </div>
           <button

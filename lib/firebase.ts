@@ -34,3 +34,23 @@ if (isFirebaseConfigured) {
 }
 
 export { app, auth, db, googleProvider };
+
+/**
+ * Returns true only when Firebase is configured AND there is an authenticated
+ * non-guest Firebase Auth session. Prevents unauthenticated/guest sessions from
+ * triggering Firestore permission errors.
+ */
+export function canUseFirestoreSession(
+  user?: { uid?: string; isAnonymous?: boolean } | null
+): boolean {
+  if (!isFirebaseConfigured || !db || !auth?.currentUser) return false;
+  if (!user) return false;
+  if (user.isAnonymous) return false;
+  if (
+    user.uid &&
+    (user.uid.startsWith("demo_") || user.uid.startsWith("guest_"))
+  ) {
+    return false;
+  }
+  return true;
+}

@@ -99,8 +99,8 @@ export function PersonProfileCard({
       {/* Encrypted Footer */}
       <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-[#1c1c1c] flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
         <span className="inline-flex items-center gap-1.5 font-mono-code text-[11px]">
-          <Lock className="w-3 h-3 text-emerald-500" />
-          <span>AES-GCM-256 Encrypted</span>
+          <Lock className="w-3 h-3 text-emerald-500 shrink-0" />
+          <span>AES-GCM-256 + PBKDF2 (SHA-256)</span>
         </span>
         <span className="inline-flex items-center gap-1 text-zinc-700 dark:text-zinc-300 font-medium group-hover:translate-x-0.5 transition-transform">
           <span>Open Profile</span>

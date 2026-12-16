@@ -4,7 +4,7 @@ import React, { createContext, useContext, useEffect, useState, useCallback, use
 import { VaultItem } from "@/types";
 import { useAuth } from "./AuthContext";
 import { usePin } from "./PinContext";
-import { isFirebaseConfigured, db } from "@/lib/firebase";
+import { db, canUseFirestoreSession } from "@/lib/firebase";
 import {
   deriveKey,
   encryptText,
@@ -93,7 +93,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
     setLoading(true);
 
-    if (isFirebaseConfigured && db) {
+    if (canUseFirestoreSession(user) && db) {
       try {
         const vaultCol = collection(db, "users", targetUid, "vault");
         const snap = await getDocs(vaultCol);
@@ -228,7 +228,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     }
 
     setLoading(false);
-  }, [targetUid, masterKey, isUnlocked, user?.email]);
+  }, [targetUid, masterKey, isUnlocked, user]);
 
   useEffect(() => {
     if (isUnlocked && masterKey) {
@@ -263,7 +263,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         updatedAt: timestamp,
       };
 
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         const itemRef = doc(db, "users", targetUid, "vault", id);
         await setDoc(itemRef, {
           title: itemData.title,
@@ -327,7 +327,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         encryptedNotes = enc.ciphertext;
       }
 
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         const itemRef = doc(db, "users", targetUid, "vault", id);
         const docUpdates: Record<string, unknown> = { updatedAt: timestamp };
         if (updates.title !== undefined) docUpdates.title = updates.title;
@@ -376,7 +376,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const deleteItem = async (id: string): Promise<boolean> => {
     if (!targetUid) return false;
     try {
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         await deleteDoc(doc(db, "users", targetUid, "vault", id));
       } else {
         const rawStored = localStorage.getItem(`keyora_vault_${targetUid}`);

@@ -28,6 +28,106 @@ function bufferToBase64Url(buffer: ArrayBuffer | Uint8Array): string {
 }
 
 /**
+ * Validates that the current hostname is usable as a WebAuthn RP ID.
+ * IP addresses (e.g. 127.0.0.1, 192.168.x.x) are disallowed by the WebAuthn spec.
+ */
+function validateWebAuthnEnvironment(): {
+  ok: boolean;
+  rpId?: string;
+  error?: string;
+} {
+  if (typeof window === "undefined" || !window.PublicKeyCredential) {
+    return {
+      ok: false,
+      error: "WebAuthn is not supported in this browser.",
+    };
+  }
+
+  const host = window.location.hostname || "";
+  const isIpAddress =
+    /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(":");
+
+  if (isIpAddress) {
+    return {
+      ok: false,
+      error: `WebAuthn cannot run on an IP address (${host}). Open the app using http://localhost:${window.location.port || "3000"} or an HTTPS domain.`,
+    };
+  }
+
+  if (!window.isSecureContext) {
+    return {
+      ok: false,
+      error: "Device biometric / PIN unlock requires HTTPS or http://localhost.",
+    };
+  }
+
+  return { ok: true, rpId: host || "localhost" };
+}
+
+function formatWebAuthnError(err: unknown, context: "register" | "verify"): {
+  cancelled: boolean;
+  message: string;
+} {
+  const errorObj = err as { name?: string; message?: string };
+  const rawMsg = errorObj?.message || "";
+  const lower = rawMsg.toLowerCase();
+
+  if (errorObj?.name === "NotAllowedError" || errorObj?.name === "AbortError") {
+    if (lower.includes("credential manager") || lower.includes("unknown error")) {
+      return {
+        cancelled: false,
+        message:
+          "OS Credential Manager could not complete the request. Ensure a Windows Hello PIN / Fingerprint or device lock is configured, open via http://localhost (or HTTPS), and avoid embedded/Guest browser windows.",
+      };
+    }
+    return {
+      cancelled: true,
+      message:
+        context === "register"
+          ? "Device registration was cancelled or timed out."
+          : "Device verification cancelled. You can retry or enter your Master PIN.",
+    };
+  }
+
+  if (
+    errorObj?.name === "UnknownError" ||
+    lower.includes("credential manager") ||
+    lower.includes("unknown error")
+  ) {
+    return {
+      cancelled: false,
+      message:
+        "Your OS Credential Manager could not complete biometric/PIN verification. Make sure a Windows Hello PIN/Fingerprint or device screen lock is enabled in OS Settings and you are in a standard browser window.",
+    };
+  }
+
+  if (errorObj?.name === "SecurityError") {
+    return {
+      cancelled: false,
+      message:
+        "WebAuthn security check failed. Make sure you are accessing the app via http://localhost or HTTPS.",
+    };
+  }
+
+  if (errorObj?.name === "InvalidStateError") {
+    return {
+      cancelled: false,
+      message:
+        "Stored device credential did not match this authenticator. Try disabling and re-enabling Device Unlock in Settings.",
+    };
+  }
+
+  return {
+    cancelled: false,
+    message:
+      rawMsg ||
+      (context === "register"
+        ? "Unable to register device biometric / PIN authenticator."
+        : "Device verification failed. Please unlock with your Master PIN."),
+  };
+}
+
+/**
  * Returns a human-friendly label describing the current device's native prompt.
  */
 export function getPlatformDeviceHint(): {
@@ -134,25 +234,16 @@ export function removeVaultPasskey(uid: string): void {
 }
 
 /**
- * Registers the current device's native platform authenticator (WebAuthn Passkey)
+ * Registers the current device's native platform authenticator (WebAuthn)
  * for unlocking the user's Vault. Only stores the public credential ID locally.
  */
 export async function registerVaultPasskey(
   userId: string,
   userEmail: string
 ): Promise<{ success: boolean; error?: string }> {
-  if (typeof window === "undefined" || !window.PublicKeyCredential) {
-    return {
-      success: false,
-      error: "WebAuthn is not supported by this browser.",
-    };
-  }
-
-  if (!window.isSecureContext) {
-    return {
-      success: false,
-      error: "Device unlock requires HTTPS or localhost.",
-    };
+  const env = validateWebAuthnEnvironment();
+  if (!env.ok || !env.rpId) {
+    return { success: false, error: env.error };
   }
 
   const available = await isBiometricsAvailable();
@@ -166,8 +257,9 @@ export async function registerVaultPasskey(
 
   try {
     const challenge = getRandomBytes(32);
-    const rpId = window.location.hostname || "localhost";
-    const rawUserId = new TextEncoder().encode(userId || "keyora-primary-user");
+    const rawUserId = new TextEncoder()
+      .encode(userId || "keyora-primary-user")
+      .slice(0, 64);
     const hint = getPlatformDeviceHint();
 
     const credential = (await navigator.credentials.create({
@@ -175,7 +267,7 @@ export async function registerVaultPasskey(
         challenge: challenge as unknown as BufferSource,
         rp: {
           name: "Keyora Vault",
-          id: rpId,
+          id: env.rpId,
         },
         user: {
           id: rawUserId as unknown as BufferSource,
@@ -189,8 +281,10 @@ export async function registerVaultPasskey(
         authenticatorSelection: {
           authenticatorAttachment: "platform",
           userVerification: "required",
-          residentKey: "preferred",
+          residentKey: "discouraged",
+          requireResidentKey: false,
         },
+        attestation: "none",
         timeout: 60000,
       },
     })) as PublicKeyCredential | null;
@@ -213,18 +307,10 @@ export async function registerVaultPasskey(
       error: "No credential was returned by the device.",
     };
   } catch (err: unknown) {
-    const errorObj = err as { name?: string; message?: string };
-    if (errorObj.name === "NotAllowedError" || errorObj.name === "AbortError") {
-      return {
-        success: false,
-        error: "Device registration was cancelled or timed out.",
-      };
-    }
+    const formatted = formatWebAuthnError(err, "register");
     return {
       success: false,
-      error:
-        errorObj.message ||
-        "Unable to register device biometric / PIN authenticator.",
+      error: formatted.message,
     };
   }
 }
@@ -236,11 +322,9 @@ export async function registerVaultPasskey(
 export async function authenticateVaultPasskey(
   userId: string
 ): Promise<{ success: boolean; cancelled?: boolean; error?: string }> {
-  if (typeof window === "undefined" || !window.PublicKeyCredential) {
-    return {
-      success: false,
-      error: "WebAuthn is not supported in this browser.",
-    };
+  const env = validateWebAuthnEnvironment();
+  if (!env.ok || !env.rpId) {
+    return { success: false, error: env.error };
   }
 
   const stored = getVaultPasskeyInfo(userId);
@@ -254,18 +338,16 @@ export async function authenticateVaultPasskey(
   try {
     const challenge = getRandomBytes(32);
     const expectedChallenge = bufferToBase64Url(challenge);
-    const rpId = window.location.hostname || "localhost";
     const credIdBuffer = base64ToBuffer(stored.credentialId);
 
     const assertion = (await navigator.credentials.get({
       publicKey: {
         challenge: challenge as unknown as BufferSource,
-        rpId,
+        rpId: env.rpId,
         allowCredentials: [
           {
             id: credIdBuffer as unknown as BufferSource,
             type: "public-key",
-            transports: ["internal"],
           },
         ],
         userVerification: "required",
@@ -321,25 +403,11 @@ export async function authenticateVaultPasskey(
 
     return { success: true };
   } catch (err: unknown) {
-    const errorObj = err as { name?: string; message?: string };
-    if (errorObj.name === "NotAllowedError" || errorObj.name === "AbortError") {
-      return {
-        success: false,
-        cancelled: true,
-        error: "Device verification cancelled. You can retry or enter your Master PIN.",
-      };
-    }
-    if (errorObj.name === "InvalidStateError") {
-      return {
-        success: false,
-        error: "Stored device credential could not be matched. Try re-enabling in Settings.",
-      };
-    }
+    const formatted = formatWebAuthnError(err, "verify");
     return {
       success: false,
-      error:
-        errorObj.message ||
-        "Device verification failed. Please unlock with your Master PIN.",
+      cancelled: formatted.cancelled,
+      error: formatted.message,
     };
   }
 }
@@ -352,15 +420,12 @@ export async function verifyDeviceFingerprint(
   userId: string,
   userEmail: string
 ): Promise<{ success: boolean; error?: string }> {
-  if (typeof window === "undefined" || !window.PublicKeyCredential) {
-    return {
-      success: false,
-      error: "WebAuthn / Biometric API is not supported on this browser or platform.",
-    };
+  const env = validateWebAuthnEnvironment();
+  if (!env.ok || !env.rpId) {
+    return { success: false, error: env.error };
   }
 
   const challenge = getRandomBytes(32);
-  const rpId = window.location.hostname || "localhost";
   const storedCredIdBase64 = localStorage.getItem(CREDENTIAL_STORAGE_KEY);
 
   // Attempt 1: If credential exists, authenticate via navigator.credentials.get
@@ -370,12 +435,11 @@ export async function verifyDeviceFingerprint(
       const assertion = (await navigator.credentials.get({
         publicKey: {
           challenge: challenge as unknown as BufferSource,
-          rpId,
+          rpId: env.rpId,
           allowCredentials: [
             {
               id: credIdBuffer as unknown as BufferSource,
               type: "public-key",
-              transports: ["internal"],
             },
           ],
           userVerification: "required",
@@ -387,11 +451,8 @@ export async function verifyDeviceFingerprint(
         return { success: true };
       }
     } catch (err: unknown) {
-      const errorObj = err as { name?: string; message?: string };
-      if (
-        errorObj.name === "NotAllowedError" ||
-        errorObj.name === "AbortError"
-      ) {
+      const formatted = formatWebAuthnError(err, "verify");
+      if (formatted.cancelled) {
         return {
           success: false,
           error: "Fingerprint verification cancelled or failed. Authorization required.",
@@ -403,14 +464,16 @@ export async function verifyDeviceFingerprint(
 
   // Attempt 2: Register/Verify platform fingerprint credential
   try {
-    const rawUserId = new TextEncoder().encode(userId || "keyora-primary-user");
+    const rawUserId = new TextEncoder()
+      .encode(userId || "keyora-primary-user")
+      .slice(0, 64);
 
     const credential = (await navigator.credentials.create({
       publicKey: {
         challenge: challenge as unknown as BufferSource,
         rp: {
           name: "Keyora Vault",
-          id: rpId,
+          id: env.rpId,
         },
         user: {
           id: rawUserId as unknown as BufferSource,
@@ -425,7 +488,9 @@ export async function verifyDeviceFingerprint(
           authenticatorAttachment: "platform",
           userVerification: "required",
           residentKey: "discouraged",
+          requireResidentKey: false,
         },
+        attestation: "none",
         timeout: 60000,
       },
     })) as PublicKeyCredential | null;
@@ -441,21 +506,10 @@ export async function verifyDeviceFingerprint(
       error: "No biometric credential returned by device.",
     };
   } catch (err: unknown) {
-    const errorObj = err as { name?: string; message?: string };
-    if (
-      errorObj.name === "NotAllowedError" ||
-      errorObj.name === "AbortError"
-    ) {
-      return {
-        success: false,
-        error: "Fingerprint scan was not authorized or timed out.",
-      };
-    }
+    const formatted = formatWebAuthnError(err, "register");
     return {
       success: false,
-      error:
-        errorObj.message ||
-        "Device native biometric authentication is unavailable or failed.",
+      error: formatted.message,
     };
   }
 }

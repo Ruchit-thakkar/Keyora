@@ -86,8 +86,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // ignore parse error
     }
 
-    // 2. Check Firestore
-    if (isFirebaseConfigured && db) {
+    // 2. Check Firestore (only when Firebase Auth session is active)
+    if (isFirebaseConfigured && db && auth?.currentUser) {
       try {
         const mapRef = doc(db, "backup_mappings", normalized);
         const snap = await getDoc(mapRef);
@@ -113,8 +113,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    // Check Firestore
-    if (isFirebaseConfigured && db) {
+    // Check Firestore only if Firebase Auth is actively signed in (avoids permission errors for guest/unauthenticated sessions)
+    if (
+      isFirebaseConfigured &&
+      db &&
+      auth?.currentUser &&
+      !uid.startsWith("demo_") &&
+      !uid.startsWith("guest_")
+    ) {
       try {
         const userRef = doc(db, "users", uid);
         const snap = await getDoc(userRef);
@@ -129,7 +135,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch (err) {
-        console.warn("Firestore loadBackupEmails notice:", err);
+        console.warn(
+          "Firestore loadBackupEmails notice (ensure firestore.rules are deployed to your Firebase project):",
+          err
+        );
       }
     }
   }, []);
@@ -169,16 +178,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setUser(profile);
           localStorage.setItem(DEMO_USER_KEY, JSON.stringify(profile));
         } else {
-          // Check if active demo user exists
+          // Only restore an explicit local Guest session when Firebase Auth has no signed-in user;
+          // discard stale cached non-guest users so we never query Firestore unauthenticated.
           const stored = localStorage.getItem(DEMO_USER_KEY);
           if (stored) {
             try {
-              const parsed = JSON.parse(stored);
-              setUser(parsed);
-              if (parsed.effectiveUid) {
-                loadBackupEmailsForUser(parsed.effectiveUid);
+              const parsed = JSON.parse(stored) as UserProfile;
+              if (parsed.isAnonymous) {
+                setUser(parsed);
+              } else {
+                localStorage.removeItem(DEMO_USER_KEY);
+                setUser(null);
               }
             } catch {
+              localStorage.removeItem(DEMO_USER_KEY);
               setUser(null);
             }
           } else {

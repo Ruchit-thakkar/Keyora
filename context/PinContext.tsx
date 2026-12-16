@@ -17,7 +17,7 @@ import {
   removeVaultPasskey,
   getPlatformDeviceHint,
 } from "@/lib/biometrics";
-import { isFirebaseConfigured, db } from "@/lib/firebase";
+import { db, canUseFirestoreSession } from "@/lib/firebase";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { SecurityProfile } from "@/types";
 
@@ -113,7 +113,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
 
     setLoading(true);
 
-    if (isFirebaseConfigured && db) {
+    if (canUseFirestoreSession(user) && db) {
       try {
         const secRef = doc(db, "users", targetUid, "security", "settings");
         const snap = await getDoc(secRef);
@@ -156,7 +156,24 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch (err) {
-        console.error("Error reading Firestore security settings:", err);
+        console.warn(
+          "Unable to read Firestore security settings (check that firestore.rules are published to your Firebase project):",
+          err
+        );
+        const local = localStorage.getItem(`keyora_security_${targetUid}`);
+        if (local) {
+          try {
+            const parsed = JSON.parse(local);
+            if (parsed.pinConfigured) {
+              setSecurityProfile(parsed);
+              setPinConfigured(true);
+              setLoading(false);
+              return;
+            }
+          } catch {
+            // ignore
+          }
+        }
         setPinConfigured(false);
       }
     } else {
@@ -224,7 +241,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
         vaultSalt,
       };
 
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         const secRef = doc(db, "users", targetUid, "security", "settings");
         await setDoc(secRef, {
           pinSalt,
@@ -373,7 +390,7 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       };
 
-      if (isFirebaseConfigured && db) {
+      if (canUseFirestoreSession(user) && db) {
         const secRef = doc(db, "users", targetUid, "security", "settings");
         await setDoc(secRef, updatedPayload, { merge: true });
       } else {

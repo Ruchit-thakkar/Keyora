@@ -333,7 +333,7 @@ export function PersonProfileView({
                 </span>
               </Badge>
               <span className="text-[11px] font-mono-code text-zinc-400">
-                Zero-Knowledge Decryption
+                AES-GCM-256 + PBKDF2 (SHA-256)
               </span>
             </div>
           </div>
