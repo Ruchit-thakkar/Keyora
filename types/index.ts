@@ -84,3 +84,38 @@ export interface PasswordStrength {
   color: string;
   feedback: string;
 }
+
+export interface DocumentCategory {
+  id: string;
+  name: string;
+  isDefault?: boolean;
+  createdAt: number;
+}
+
+export interface EncryptedDocumentEntry {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  details: string; // AES-GCM-256 Base64 ciphertext
+  detailsIv: string; // Base64 IV
+  driveLink?: string; // AES-GCM-256 Base64 ciphertext (optional)
+  driveLinkIv?: string; // Base64 IV (optional)
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DocumentEntryDraft {
+  id?: string;
+  categoryId: string;
+  categoryName: string;
+  details: string; // Plaintext only while user is editing in modal
+  driveLink?: string; // Plaintext only while user is editing in modal
+}
+
+export interface PersonDocumentProfile {
+  id: string;
+  personName: string;
+  documents: EncryptedDocumentEntry[];
+  createdAt: number;
+  updatedAt: number;
+}

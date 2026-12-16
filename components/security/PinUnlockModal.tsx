@@ -3,7 +3,8 @@
 import React, { useState } from "react";
 import { PinPad } from "./PinPad";
 import { usePin } from "@/context/PinContext";
-import { Lock } from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { Lock, Fingerprint } from "lucide-react";
 import { motion } from "framer-motion";
 
 interface PinUnlockModalProps {
@@ -19,9 +20,16 @@ export function PinUnlockModal({
   onCancel,
   canCancel = false,
 }: PinUnlockModalProps) {
-  const { verifyAndUnlock } = usePin();
+  const {
+    verifyAndUnlock,
+    isBiometricSupported,
+    isDeviceRegistered,
+    deviceUnlockLabel,
+    unlockWithDevice,
+  } = usePin();
   const [error, setError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
+  const [isBioVerifying, setIsBioVerifying] = useState(false);
 
   if (!isOpen) return null;
 
@@ -39,6 +47,20 @@ export function PinUnlockModal({
     }
   };
 
+  const handleDeviceUnlock = async () => {
+    setIsBioVerifying(true);
+    setError(null);
+
+    const res = await unlockWithDevice();
+    setIsBioVerifying(false);
+
+    if (res.success) {
+      if (onSuccess) onSuccess();
+    } else if (res.error) {
+      setError(res.error);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
       <motion.div
@@ -52,9 +74,40 @@ export function PinUnlockModal({
 
         <div className="flex justify-center mb-2">
           <div className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center text-zinc-900 dark:text-white shadow-inner">
-            <Lock className="w-5 h-5" />
+            {isBioVerifying ? (
+              <Fingerprint className="w-5 h-5 text-amber-400 animate-pulse" />
+            ) : (
+              <Lock className="w-5 h-5" />
+            )}
           </div>
         </div>
+
+        {isBiometricSupported && isDeviceRegistered && (
+          <div className="mb-4 space-y-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              onClick={handleDeviceUnlock}
+              isLoading={isBioVerifying}
+              className="w-full rounded-xl font-semibold"
+            >
+              <Fingerprint className="w-4 h-4 text-amber-500" />
+              <span>
+                {isBioVerifying
+                  ? "Verifying..."
+                  : `Unlock with ${deviceUnlockLabel}`}
+              </span>
+            </Button>
+            <div className="flex items-center gap-3">
+              <div className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+              <span className="text-[10px] font-mono-code uppercase tracking-wider text-zinc-400">
+                or PIN
+              </span>
+              <div className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+            </div>
+          </div>
+        )}
 
         <PinPad
           title="Unlock Keyora Vault"
@@ -62,7 +115,7 @@ export function PinUnlockModal({
           error={error}
           clearError={() => setError(null)}
           onComplete={handlePinComplete}
-          disabled={isVerifying}
+          disabled={isVerifying || isBioVerifying}
         />
 
         {canCancel && onCancel && (

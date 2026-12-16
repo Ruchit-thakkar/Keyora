@@ -45,8 +45,24 @@ export default function SettingsPage() {
     isDemoMode,
   } = useAuth();
   const { theme, setTheme } = useTheme();
-  const { isUnlocked, lockVault, changePin } = usePin();
+  const {
+    isUnlocked,
+    lockVault,
+    changePin,
+    isBiometricSupported,
+    isDeviceRegistered,
+    deviceUnlockLabel,
+    registerDeviceUnlock,
+    unregisterDeviceUnlock,
+  } = usePin();
   const { exportVault, importVault } = useVault();
+
+  // Device Biometric / PIN Unlock state
+  const [deviceUnlockLoading, setDeviceUnlockLoading] = useState(false);
+  const [deviceUnlockFeedback, setDeviceUnlockFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   // Change PIN state
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
@@ -108,6 +124,35 @@ export default function SettingsPage() {
     } else {
       setPinError(res.error || "Failed to update PIN. Verify your old PIN.");
       setPinStep("old");
+    }
+  };
+
+  const handleToggleDeviceUnlock = async () => {
+    setDeviceUnlockFeedback(null);
+
+    if (isDeviceRegistered) {
+      unregisterDeviceUnlock();
+      setDeviceUnlockFeedback({
+        type: "success",
+        text: "Device biometric / PIN unlock has been disabled on this device. Your 4-digit Master PIN remains active.",
+      });
+      return;
+    }
+
+    setDeviceUnlockLoading(true);
+    const res = await registerDeviceUnlock();
+    setDeviceUnlockLoading(false);
+
+    if (res.success) {
+      setDeviceUnlockFeedback({
+        type: "success",
+        text: `This device is now linked (${deviceUnlockLabel}). You can unlock the Vault directly via your OS prompt.`,
+      });
+    } else {
+      setDeviceUnlockFeedback({
+        type: "error",
+        text: res.error || "Could not register this device.",
+      });
     }
   };
 
@@ -335,6 +380,62 @@ export default function SettingsPage() {
               <Button size="sm" variant="outline" onClick={lockVault}>
                 Lock Now
               </Button>
+            )}
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-800/80 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-xl bg-zinc-200 dark:bg-zinc-800 text-amber-500">
+                  <Fingerprint className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      Device Biometric & PIN Unlock
+                    </p>
+                    <span className="text-[10px] font-mono-code font-bold px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-500 border border-cyan-500/20">
+                      WebAuthn
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    {!isBiometricSupported
+                      ? "Unavailable in this browser or non-HTTPS context"
+                      : isDeviceRegistered
+                      ? `Linked on this device (${deviceUnlockLabel})`
+                      : `Use native ${deviceUnlockLabel} to unlock the Vault`}
+                  </p>
+                </div>
+              </div>
+
+              {isBiometricSupported && (
+                <Button
+                  size="sm"
+                  variant={isDeviceRegistered ? "outline" : "primary"}
+                  onClick={handleToggleDeviceUnlock}
+                  isLoading={deviceUnlockLoading}
+                  className="shrink-0 self-end sm:self-center"
+                >
+                  {isDeviceRegistered ? "Disable" : "Enable Device Unlock"}
+                </Button>
+              )}
+            </div>
+
+            {deviceUnlockFeedback && (
+              <div
+                className={`p-2.5 rounded-xl text-xs flex items-center gap-2 ${
+                  deviceUnlockFeedback.type === "success"
+                    ? "bg-emerald-500/10 border border-emerald-500/20 text-emerald-500"
+                    : "bg-rose-500/10 border border-rose-500/20 text-rose-500"
+                }`}
+              >
+                {deviceUnlockFeedback.type === "success" ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{deviceUnlockFeedback.text}</span>
+              </div>
             )}
           </div>
         </div>

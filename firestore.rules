@@ -48,6 +48,16 @@ service cloud.firestore {
         // Both primary owner and verified backup user have full read/write access to vault items
         allow read, write: if hasAccess(userId);
       }
+
+      // User's dynamic document categories
+      match /document_categories/{categoryId} {
+        allow read, write: if hasAccess(userId);
+      }
+
+      // User's encrypted person document profiles
+      match /documents/{profileId} {
+        allow read, write: if hasAccess(userId);
+      }
     }
   }
 }

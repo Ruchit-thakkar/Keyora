@@ -4,6 +4,7 @@ import { ThemeProvider } from "@/context/ThemeContext";
 import { AuthProvider } from "@/context/AuthContext";
 import { PinProvider } from "@/context/PinContext";
 import { VaultProvider } from "@/context/VaultContext";
+import { DocumentProvider } from "@/context/DocumentContext";
 import { PwaRegister } from "@/components/PwaRegister";
 
 export const metadata: Metadata = {
@@ -60,7 +61,9 @@ export default function RootLayout({
         <ThemeProvider>
           <AuthProvider>
             <PinProvider>
-              <VaultProvider>{children}</VaultProvider>
+              <VaultProvider>
+                <DocumentProvider>{children}</DocumentProvider>
+              </VaultProvider>
             </PinProvider>
           </AuthProvider>
         </ThemeProvider>

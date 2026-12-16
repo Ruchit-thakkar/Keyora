@@ -9,6 +9,14 @@ import React, {
 } from "react";
 import { useAuth } from "./AuthContext";
 import { generateSalt, derivePinVerifier, verifyPinVerifier } from "@/lib/crypto";
+import {
+  isBiometricsAvailable,
+  isVaultPasskeyRegistered,
+  registerVaultPasskey,
+  authenticateVaultPasskey,
+  removeVaultPasskey,
+  getPlatformDeviceHint,
+} from "@/lib/biometrics";
 import { isFirebaseConfigured, db } from "@/lib/firebase";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { SecurityProfile } from "@/types";
@@ -18,9 +26,19 @@ interface PinContextType {
   pinConfigured: boolean | null;
   loading: boolean;
   isUnlocked: boolean;
+  isBiometricSupported: boolean;
+  isDeviceRegistered: boolean;
+  deviceUnlockLabel: string;
   setupPin: (pin: string) => Promise<{ success: boolean; error?: string }>;
   verifyAndUnlock: (pin: string) => Promise<boolean>;
   verifyMasterPin: (pin: string) => Promise<boolean>;
+  registerDeviceUnlock: () => Promise<{ success: boolean; error?: string }>;
+  unregisterDeviceUnlock: () => void;
+  unlockWithDevice: () => Promise<{
+    success: boolean;
+    cancelled?: boolean;
+    error?: string;
+  }>;
   lockVault: () => void;
   changePin: (oldPin: string, newPin: string) => Promise<{ success: boolean; error?: string }>;
   tempPin: string | null;
@@ -33,9 +51,15 @@ const PinContext = createContext<PinContextType>({
   pinConfigured: null,
   loading: true,
   isUnlocked: false,
+  isBiometricSupported: false,
+  isDeviceRegistered: false,
+  deviceUnlockLabel: "Fingerprint / Device PIN",
   setupPin: async () => ({ success: false }),
   verifyAndUnlock: async () => false,
   verifyMasterPin: async () => false,
+  registerDeviceUnlock: async () => ({ success: false }),
+  unregisterDeviceUnlock: () => {},
+  unlockWithDevice: async () => ({ success: false }),
   lockVault: () => {},
   changePin: async () => ({ success: false }),
   tempPin: null,
@@ -49,11 +73,32 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [securityProfile, setSecurityProfile] = useState<SecurityProfile | null>(null);
+  const [isBiometricSupported, setIsBiometricSupported] = useState(false);
+  const [deviceRegistrationVersion, setDeviceRegistrationVersion] = useState(0);
 
   // STRICT IN-MEMORY TEMPORARY PIN STATE (Never persisted to storage, URL, or cookies)
   const [tempPin, setTempPin] = useState<string | null>(null);
 
   const targetUid = effectiveUid || user?.uid;
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const available = await isBiometricsAvailable();
+      if (active) setIsBiometricSupported(available);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isDeviceRegistered = Boolean(
+    targetUid &&
+      isBiometricSupported &&
+      deviceRegistrationVersion >= 0 &&
+      isVaultPasskeyRegistered(targetUid)
+  );
+  const deviceUnlockLabel = getPlatformDeviceHint().label;
 
   const loadSecuritySettings = useCallback(async () => {
     if (authLoading) return;
@@ -238,6 +283,52 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
     return false;
   };
 
+  const registerDeviceUnlock = useCallback(async (): Promise<{
+    success: boolean;
+    error?: string;
+  }> => {
+    if (!user || !targetUid) {
+      return {
+        success: false,
+        error: "You must be signed in to register this device.",
+      };
+    }
+
+    const res = await registerVaultPasskey(
+      targetUid,
+      user.email || "user@keyora.vault"
+    );
+    if (res.success) {
+      setDeviceRegistrationVersion((v) => v + 1);
+    }
+    return res;
+  }, [user, targetUid]);
+
+  const unregisterDeviceUnlock = useCallback(() => {
+    if (!targetUid) return;
+    removeVaultPasskey(targetUid);
+    setDeviceRegistrationVersion((v) => v + 1);
+  }, [targetUid]);
+
+  const unlockWithDevice = useCallback(async (): Promise<{
+    success: boolean;
+    cancelled?: boolean;
+    error?: string;
+  }> => {
+    if (!user || !targetUid || !securityProfile) {
+      return {
+        success: false,
+        error: "Vault security profile is not ready yet.",
+      };
+    }
+
+    const res = await authenticateVaultPasskey(targetUid);
+    if (res.success) {
+      setIsUnlocked(true);
+    }
+    return res;
+  }, [user, targetUid, securityProfile]);
+
   const lockVault = () => {
     setIsUnlocked(false);
   };
@@ -324,9 +415,15 @@ export function PinProvider({ children }: { children: React.ReactNode }) {
         pinConfigured,
         loading: loading || authLoading,
         isUnlocked,
+        isBiometricSupported,
+        isDeviceRegistered,
+        deviceUnlockLabel,
         setupPin,
         verifyAndUnlock,
         verifyMasterPin,
+        registerDeviceUnlock,
+        unregisterDeviceUnlock,
+        unlockWithDevice,
         lockVault,
         changePin,
         tempPin,
